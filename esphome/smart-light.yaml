@@ -1,0 +1,100 @@
+# Lampe connectée — ESP32-C3 Super Mini, firmware ESPHome.
+# Le potar (GPIO 3) règle la luminosité via lib/dimmer/dimmer.h (testé avec
+# pio test -e native). Home Assistant pilote couleur et luminosité :
+# la dernière action gagne (dimmer::PotControl).
+#
+#   Valider  : esphome config esphome/smart-light.yaml
+#   Compiler : esphome compile esphome/smart-light.yaml
+#   Flasher  : esphome run esphome/smart-light.yaml   (Wi-Fi, une fois ESPHome installé)
+
+esphome:
+  name: smart-light            # même nom réseau qu'avant : smart-light.local
+  friendly_name: Smart Light
+  includes:
+    - ../lib/dimmer/dimmer.h   # logique pure partagée avec les tests PlatformIO
+  on_boot:
+    priority: -100
+    then:
+      # Couleur par défaut : blanc chaud (255, 147, 50), lampe éteinte.
+      # Le potar l'allume ensuite selon sa position.
+      - light.control:
+          id: ring
+          state: off
+          red: 100%
+          green: 57.6%
+          blue: 19.6%
+
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: arduino
+
+logger:
+  level: DEBUG
+  logs:
+    sensor: INFO   # le potar est lu toutes les 10 ms : pas de log à chaque lecture
+    adc: INFO
+
+api:
+  encryption:
+    key: !secret api_key
+
+ota:
+  - platform: esphome          # mises à jour depuis HA / CLI, chiffrées avec la clé de l'api
+  - platform: web_server       # porte de sortie : envoyer n'importe quel .bin
+
+web_server:
+  port: 80
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_pass
+  output_power: 8.5dB          # contournement du défaut d'antenne de la Super Mini
+  ap: {}                       # point d'accès de secours si le Wi-Fi est introuvable
+
+captive_portal:
+
+light:
+  - platform: esp32_rmt_led_strip
+    id: ring
+    name: Lampe
+    pin:
+      number: GPIO2
+      ignore_strapping_warning: true   # broche déjà câblée, fonctionne
+    num_leds: 8
+    chipset: WS2812
+    channel_colors: GRB
+    gamma_correct: 1.0         # la courbe est déjà dans dimmer.h
+    default_transition_length: 1s
+    restore_mode: ALWAYS_OFF   # au démarrage, c'est le potar qui décide
+
+sensor:
+  - platform: adc
+    id: pot
+    pin: GPIO3
+    attenuation: 12db
+    update_interval: 10ms
+    internal: true             # pas envoyé à Home Assistant
+    filters:
+      - exponential_moving_average:
+          alpha: 0.15          # lissage du bruit de l'ADC
+          send_every: 1
+    on_value:
+      then:
+        - lambda: |-
+            static dimmer::PotControl control;
+            auto *light = id(ring);
+            const auto &v = light->remote_values;
+            uint8_t current = v.is_on() ? uint8_t(v.get_brightness() * 255.0f + 0.5f) : 0;
+            uint8_t target = dimmer::brightnessFromMv(int(x * 1000.0f));
+            if (!control.update(target, current)) return;
+
+            auto call = light->make_call();
+            call.set_transition_length(0);   // le potar répond tout de suite
+            if (target == 0) {
+              call.set_state(false);
+            } else {
+              call.set_state(true);
+              call.set_brightness(target / 255.0f);
+            }
+            call.perform();
