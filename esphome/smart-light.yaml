@@ -67,6 +67,32 @@ light:
     gamma_correct: 1.0         # la courbe est déjà dans dimmer.h
     default_transition_length: 1s
     restore_mode: ALWAYS_OFF   # au démarrage, c'est le potar qui décide
+    effects:
+      # Roue de couleur qui tourne : signal « Claude travaille » (tools/claude-light.sh)
+      - addressable_rainbow:
+          name: Roue
+          speed: 10
+          width: 8               # une roue complète sur les 8 LED
+
+button:
+  # Retour au mode normal sans passer par « éteint » (une automatisation HA
+  # réagit à l'extinction) : blanc chaud, sans effet, luminosité du potar.
+  # Appelé par tools/claude-light.sh normal.
+  - platform: template
+    name: Normal
+    on_press:
+      - lambda: |-
+          uint8_t target = dimmer::brightnessFromMv(int(id(pot).state * 1000.0f));
+          auto call = id(ring).make_call();
+          call.set_effect("None");
+          call.set_rgb(1.0f, 0.576f, 0.196f);   // blanc chaud, comme au démarrage
+          if (target == 0) {
+            call.set_state(false);              // potar en butée basse : il décide
+          } else {
+            call.set_state(true);
+            call.set_brightness(target / 255.0f);
+          }
+          call.perform();
 
 sensor:
   - platform: adc
